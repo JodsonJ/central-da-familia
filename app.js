@@ -12,8 +12,14 @@
     family_state do Supabase, compartilhado com a família.
     A cópia local continua existindo como cache/offline.
   - A configuração pública fica em supabase-config.js. Nunca coloque
-    chave secreta (service_role/secret) nem senha do banco aqui:
-    este arquivo vai para o GitHub Pages e fica visível para todos.
+    chave secreta (service_role/secret), chave VAPID privada nem senha
+    do banco aqui: este arquivo vai para o GitHub Pages e fica visível
+    para todos.
+  - "Chamar atenção": só Jodson e Sara (perfil do login) enviam
+    alertas para Bia/Jorge pela tabela family_alerts. Com o app
+    aberto, o alerta chega por realtime e abre em tela cheia com som
+    e vibração; com Web Push ativado, a Edge Function também avisa
+    com o app fechado.
 */
 
 const STORAGE_KEY = "central-da-familia:v1";
@@ -180,6 +186,16 @@ function currentMember() {
   aparelho; ele nunca sobe no estado compartilhado da família.
 */
 const VALID_MEMBER_IDS = new Set(["jodson", "sara", "bia", "jorge"]);
+const PARENT_MEMBER_IDS = new Set(["jodson", "sara"]);
+const CHILD_MEMBER_IDS = new Set(["bia", "jorge"]);
+
+function isLinkedParent() {
+  return identity.status === "linked" && PARENT_MEMBER_IDS.has(identity.memberId);
+}
+
+function isLinkedChild() {
+  return identity.status === "linked" && CHILD_MEMBER_IDS.has(identity.memberId);
+}
 
 let identity = {
   status: "local", // local | checking | linked | unlinked
@@ -635,6 +651,18 @@ function renderChallenge() {
   document.getElementById("pointsHistoryEmpty").hidden = history.length > 0;
 }
 
+function renderParentAlert() {
+  const card = document.getElementById("parentAlertCard");
+  if (!card) return;
+  // Filhos e quem não entrou nem veem o formulário. O banco também
+  // bloqueia o envio: a policy de family_alerts só aceita os pais.
+  card.hidden = !isLinkedParent();
+  const biaName = document.getElementById("alertTargetBiaName");
+  const jorgeName = document.getElementById("alertTargetJorgeName");
+  if (biaName) biaName.textContent = memberById("bia").name;
+  if (jorgeName) jorgeName.textContent = memberById("jorge").name;
+}
+
 function renderSettings() {
   const container = document.getElementById("memberNameFields");
   const hint = document.getElementById("memberNamesHint");
@@ -661,6 +689,7 @@ function renderSettings() {
 
 function render() {
   renderMembers();
+  renderParentAlert();
   renderDashboard();
   renderShopping();
   renderTasks();
@@ -706,6 +735,16 @@ const sync = (() => {
   let lastRemoteUpdatedAt = null;
   let pendingRemote = null; // atualização esperando o fim de uma edição
   let pendingRemoteTimer = null;
+
+  // Alertas dos pais ("Chamar atenção").
+  let alertChannel = null;
+  let activeAlert = null;
+  let alertQueue = [];
+  const seenAlertIds = new Set();
+  let alertAudioContext = null;
+  let alertSoundTimer = null;
+  let alertSoundCycles = 0;
+  let alertVibrationTimer = null;
 
   function clientId() {
     try {
@@ -888,6 +927,498 @@ const sync = (() => {
     pushTimer = window.setTimeout(pushNow, 800);
   }
 
+  /*
+    Alertas dos pais ("Chamar atenção").
+
+    Envio: só perfil vinculado jodson/sara, uma linha em family_alerts
+    por filho (escolher "os dois" insere para bia e para jorge, para
+    cada um confirmar a ciência separadamente). A RLS do banco repete
+    essa regra, então esconder o formulário não é a única proteção.
+
+    Recebimento: realtime de inserts/updates em family_alerts +
+    conferência de alertas recentes não confirmados ao entrar. O
+    alerta abre em tela cheia, toca bipes (WebAudio), vibra e, se a
+    permissão estiver concedida, mostra notificação do sistema pelo
+    service worker. Com o app fechado, quem avisa é o Web Push
+    enviado pela Edge Function (ver README).
+  */
+  function alertErrorMessage(error) {
+    const message = String((error && error.message) || error || "");
+    const code = String((error && error.code) || "");
+    if (code === "42P01" || code === "PGRST205" ||
+        /family_alerts|push_subscriptions|schema cache|relation .* does not exist/i.test(message)) {
+      return "Os alertas ainda não foram ativados no Supabase. Rode a versão atualizada de supabase/schema.sql no SQL Editor.";
+    }
+    if (code === "42501" || /row-level security|permission denied|violates row-level/i.test(message)) {
+      return "O banco não aceitou: só Jodson e Sara, com o perfil vinculado ao login, podem enviar alertas.";
+    }
+    if (/fetch|network|failed to load|load failed/i.test(message)) {
+      return "Sem conexão agora. Confira a internet e tente enviar de novo.";
+    }
+    return "Não consegui concluir agora. Tente de novo em instantes.";
+  }
+
+  function setAlertSendStatus(text) {
+    const status = document.getElementById("alertSendStatus");
+    if (status) status.textContent = text || "";
+  }
+
+  async function sendFamilyAlert(target, message) {
+    if (!client || !session || !isLinkedParent()) {
+      setAlertSendStatus("Entre com o e-mail de um dos pais para enviar o alerta.");
+      return;
+    }
+    const cleanMessage = String(message || "").trim().slice(0, 240);
+    if (!cleanMessage) {
+      setAlertSendStatus("Escreva a mensagem do alerta.");
+      return;
+    }
+    const targets = target === "ambos" ? ["bia", "jorge"] : [target];
+    if (!targets.every((targetId) => CHILD_MEMBER_IDS.has(targetId))) {
+      setAlertSendStatus("Escolha para quem é o alerta.");
+      return;
+    }
+
+    const button = document.getElementById("sendAlertButton");
+    if (button) button.disabled = true;
+    setAlertSendStatus("Enviando alerta…");
+    try {
+      const rows = targets.map((targetId) => ({
+        sender_member_id: identity.memberId,
+        target_member_id: targetId,
+        message: cleanMessage
+      }));
+      const { error } = await client.from("family_alerts").insert(rows);
+      if (error) throw error;
+      const names = targets.map((targetId) => memberById(targetId).name).join(" e ");
+      setAlertSendStatus(`Alerta enviado para ${names} 📣`);
+      showToast(`Alerta enviado para ${names} 📣`);
+      const messageInput = document.getElementById("alertMessage");
+      if (messageInput) messageInput.value = "";
+    } catch (error) {
+      console.warn("Falha ao enviar alerta.", error);
+      setAlertSendStatus(alertErrorMessage(error));
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function alertIsForMe(alert) {
+    if (!alert || !isLinkedChild()) return false;
+    return alert.target_member_id === identity.memberId ||
+      alert.target_member_id === "ambos";
+  }
+
+  function stopAlertSoundAndVibration() {
+    window.clearInterval(alertSoundTimer);
+    alertSoundTimer = null;
+    alertSoundCycles = 0;
+    window.clearInterval(alertVibrationTimer);
+    alertVibrationTimer = null;
+    if (navigator.vibrate) navigator.vibrate(0);
+    if (alertAudioContext && alertAudioContext.state === "running") {
+      alertAudioContext.suspend().catch(() => {});
+    }
+  }
+
+  function playAlertBeeps() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    try {
+      if (!alertAudioContext) alertAudioContext = new AudioContextClass();
+      if (alertAudioContext.state === "suspended") {
+        // Navegadores podem bloquear som sem interação prévia com a
+        // página; tentamos retomar e, se não der, vibração/notificação
+        // continuam chamando atenção.
+        alertAudioContext.resume().catch(() => {});
+      }
+      const startAt = alertAudioContext.currentTime + 0.05;
+      [880, 1174.66, 880].forEach((frequency, index) => {
+        const oscillator = alertAudioContext.createOscillator();
+        const gain = alertAudioContext.createGain();
+        const noteStart = startAt + index * 0.28;
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, noteStart);
+        gain.gain.exponentialRampToValueAtTime(0.35, noteStart + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.24);
+        oscillator.connect(gain).connect(alertAudioContext.destination);
+        oscillator.start(noteStart);
+        oscillator.stop(noteStart + 0.26);
+      });
+    } catch (error) {
+      console.warn("Não foi possível tocar o som do alerta.", error);
+    }
+  }
+
+  function startAlertSoundAndVibration() {
+    stopAlertSoundAndVibration();
+    playAlertBeeps();
+    if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 500]);
+    alertSoundCycles = 1;
+    alertSoundTimer = window.setInterval(() => {
+      alertSoundCycles += 1;
+      if (alertSoundCycles > 8 || !activeAlert) {
+        window.clearInterval(alertSoundTimer);
+        alertSoundTimer = null;
+        return;
+      }
+      playAlertBeeps();
+    }, 3000);
+    alertVibrationTimer = window.setInterval(() => {
+      if (!activeAlert) {
+        window.clearInterval(alertVibrationTimer);
+        alertVibrationTimer = null;
+        return;
+      }
+      if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 500]);
+    }, 3000);
+    // Depois de ~30 segundos o barulho para sozinho, mas o alerta
+    // continua na tela até a pessoa tocar em "Vi!".
+    const alertId = activeAlert ? activeAlert.id : null;
+    window.setTimeout(() => {
+      if (activeAlert && activeAlert.id === alertId) {
+        stopAlertSoundAndVibration();
+      }
+    }, 30000);
+  }
+
+  async function showSystemNotification(alert) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    if (!("serviceWorker" in navigator)) return;
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const sender = memberById(alert.sender_member_id);
+      await registration.showNotification("📣 Alerta da família", {
+        body: `${sender.name}: ${alert.message}`,
+        icon: "icons/icon-192.png",
+        badge: "icons/icon-192.png",
+        tag: `family-alert-${alert.id}`,
+        renotify: true,
+        vibrate: [300, 120, 300, 120, 500],
+        data: { url: window.location.pathname, alertId: alert.id }
+      });
+    } catch (error) {
+      console.warn("Não foi possível mostrar a notificação do sistema.", error);
+    }
+  }
+
+  function displayAlert(alert) {
+    activeAlert = alert;
+    const overlay = document.getElementById("familyAlertOverlay");
+    const sender = memberById(alert.sender_member_id);
+    document.getElementById("familyAlertSender").textContent =
+      `${sender.name} está chamando você`;
+    document.getElementById("familyAlertMessage").textContent = alert.message;
+    document.getElementById("familyAlertTime").textContent =
+      alert.created_at ? `Enviado às ${formatDateTime(alert.created_at)}` : "";
+    document.getElementById("familyAlertStatus").textContent = "";
+    overlay.hidden = false;
+    const button = document.getElementById("acknowledgeAlertButton");
+    if (button) {
+      button.disabled = false;
+      button.focus();
+    }
+    startAlertSoundAndVibration();
+    showSystemNotification(alert);
+  }
+
+  function queueAlert(alert) {
+    if (!alert || !alert.id || alert.acknowledged_at) return;
+    if (!alertIsForMe(alert)) return;
+    if (seenAlertIds.has(alert.id)) return;
+    seenAlertIds.add(alert.id);
+    if (activeAlert) {
+      alertQueue.push(alert);
+      return;
+    }
+    displayAlert(alert);
+  }
+
+  function closeActiveAlert() {
+    stopAlertSoundAndVibration();
+    activeAlert = null;
+    const overlay = document.getElementById("familyAlertOverlay");
+    if (overlay) overlay.hidden = true;
+    const next = alertQueue.shift();
+    if (next) displayAlert(next);
+  }
+
+  async function acknowledgeActiveAlert() {
+    if (!activeAlert) return;
+    const alert = activeAlert;
+    const button = document.getElementById("acknowledgeAlertButton");
+    const status = document.getElementById("familyAlertStatus");
+    if (button) button.disabled = true;
+    stopAlertSoundAndVibration();
+    try {
+      if (client && session && isLinkedChild()) {
+        const { error } = await client
+          .from("family_alerts")
+          .update({
+            acknowledged_at: nowIso(),
+            acknowledged_by: identity.memberId
+          })
+          .eq("id", alert.id)
+          .is("acknowledged_at", null);
+        if (error) throw error;
+      }
+      showToast("Pronto, seus pais vão saber que você viu 👍");
+      closeActiveAlert();
+    } catch (error) {
+      console.warn("Falha ao confirmar ciência do alerta.", error);
+      if (status) {
+        status.textContent =
+          "Não consegui registrar que você viu (sem conexão?). Toque em “Vi!” de novo.";
+      }
+      if (button) button.disabled = false;
+    }
+  }
+
+  function handleAlertRealtime(payload) {
+    const alert = payload && payload.new ? payload.new : null;
+    if (!alert) return;
+    if (payload.eventType === "UPDATE" && alert.acknowledged_at) {
+      // Confirmado em outro aparelho do mesmo filho: fecha aqui também.
+      alertQueue = alertQueue.filter((queued) => queued.id !== alert.id);
+      if (activeAlert && activeAlert.id === alert.id) closeActiveAlert();
+      return;
+    }
+    queueAlert(alert);
+  }
+
+  async function checkRecentAlerts() {
+    if (!client || !session || !isLinkedChild()) return;
+    try {
+      const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const { data, error } = await client
+        .from("family_alerts")
+        .select("id, sender_member_id, target_member_id, message, created_at, acknowledged_at, acknowledged_by")
+        .in("target_member_id", [identity.memberId, "ambos"])
+        .is("acknowledged_at", null)
+        .gte("created_at", since)
+        .order("created_at", { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      // Mostra o mais recente primeiro; os demais ficam na fila.
+      (data || []).forEach((alert) => queueAlert(alert));
+    } catch (error) {
+      // Schema ainda sem family_alerts ou sem conexão: o app segue
+      // normal; o próximo login/abertura confere de novo.
+      console.warn("Não foi possível conferir alertas recentes.", error);
+    }
+  }
+
+  function subscribeAlerts() {
+    if (!client || alertChannel || identity.status !== "linked") return;
+    try {
+      alertChannel = client
+        .channel("central-da-familia-alerts")
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "family_alerts" },
+          handleAlertRealtime
+        )
+        .subscribe((status) => {
+          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            console.warn("Realtime de alertas indisponível.", status);
+          }
+        });
+    } catch (error) {
+      console.warn("Não foi possível assinar os alertas.", error);
+      alertChannel = null;
+    }
+  }
+
+  function stopAlerts() {
+    if (alertChannel && client) client.removeChannel(alertChannel);
+    alertChannel = null;
+    alertQueue = [];
+    seenAlertIds.clear();
+    if (activeAlert) {
+      activeAlert = null;
+      stopAlertSoundAndVibration();
+      const overlay = document.getElementById("familyAlertOverlay");
+      if (overlay) overlay.hidden = true;
+    }
+  }
+
+  function setNotificationStatus(text) {
+    const status = document.getElementById("notificationStatus");
+    if (status) status.textContent = text;
+  }
+
+  function vapidPublicKey() {
+    const config = window.CENTRAL_DA_FAMILIA_SUPABASE || {};
+    return typeof config.vapidPublicKey === "string"
+      ? config.vapidPublicKey.trim()
+      : "";
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding)
+      .replaceAll("-", "+")
+      .replaceAll("_", "/");
+    const raw = window.atob(base64);
+    return Uint8Array.from(raw, (character) => character.charCodeAt(0));
+  }
+
+  async function serviceWorkerRegistration() {
+    if (!("serviceWorker" in navigator)) return null;
+    let registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) {
+      registration = await navigator.serviceWorker.register("sw.js");
+    }
+    return registration;
+  }
+
+  async function refreshNotificationUi() {
+    const button = document.getElementById("enableNotificationsButton");
+    if (!button) return;
+    if (!("Notification" in window) || !("serviceWorker" in navigator) ||
+        !("PushManager" in window)) {
+      button.disabled = true;
+      setNotificationStatus(
+        "Este navegador não oferece notificações push para o app. " +
+        "No Android, abra pelo Chrome atualizado; no iPhone, adicione à tela inicial (iOS 16.4+) e abra pelo ícone."
+      );
+      return;
+    }
+    if (identity.status !== "linked") {
+      button.disabled = false;
+      setNotificationStatus(
+        "Entre com seu e-mail primeiro: a notificação fica vinculada ao seu perfil neste celular."
+      );
+      return;
+    }
+    if (Notification.permission === "denied") {
+      button.disabled = true;
+      setNotificationStatus(
+        "As notificações estão bloqueadas para este site. Libere nas configurações do navegador/celular e tente de novo."
+      );
+      return;
+    }
+    button.disabled = false;
+    try {
+      const registration = await serviceWorkerRegistration();
+      const subscription = registration
+        ? await registration.pushManager.getSubscription()
+        : null;
+      if (subscription && Notification.permission === "granted" &&
+          client && session) {
+        // A inscrição do navegador só vale para este perfil se ela
+        // estiver salva em push_subscriptions vinculada a ele (um
+        // mesmo celular pode ter sido usado por outra pessoa antes).
+        const { data: saved, error } = await client
+          .from("push_subscriptions")
+          .select("id")
+          .eq("endpoint", subscription.endpoint)
+          .eq("member_id", identity.memberId)
+          .maybeSingle();
+        if (!error && saved) {
+          setNotificationStatus(
+            "✅ Notificações ativadas neste celular para o seu perfil. " +
+            "Se trocar de aparelho, ative de novo no aparelho novo."
+          );
+          button.textContent = "Notificações ativadas neste celular";
+          return;
+        }
+      }
+    } catch (error) {
+      console.warn("Não foi possível conferir a inscrição push.", error);
+    }
+    button.textContent = "Ativar notificações neste celular";
+    if (!vapidPublicKey()) {
+      setNotificationStatus(
+        "A permissão pode ser concedida, mas a chave pública de push ainda não foi configurada: " +
+        "por enquanto o alerta funciona com o app aberto. Falta ativar o push (ver README)."
+      );
+    } else if (Notification.permission === "granted") {
+      setNotificationStatus(
+        "Permissão concedida. Toque no botão para concluir a ativação neste celular."
+      );
+    } else {
+      setNotificationStatus(
+        "Toque no botão e permita as notificações para receber alertas com o app fechado."
+      );
+    }
+  }
+
+  async function enableNotifications() {
+    const button = document.getElementById("enableNotificationsButton");
+    if (button) button.disabled = true;
+    try {
+      if (!client || !session || identity.status !== "linked") {
+        setNotificationStatus(
+          "Entre com seu e-mail primeiro: a notificação fica vinculada ao seu perfil neste celular."
+        );
+        showView("ajustes");
+        return;
+      }
+      if (!("Notification" in window) || !("serviceWorker" in navigator) ||
+          !("PushManager" in window)) {
+        setNotificationStatus(
+          "Este navegador não oferece notificações push para o app. " +
+          "No Android, abra pelo Chrome atualizado; no iPhone, adicione à tela inicial (iOS 16.4+) e abra pelo ícone."
+        );
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setNotificationStatus(
+          "Permissão não concedida. Sem ela, o alerta só aparece com o app aberto. " +
+          "Você pode liberar depois nas configurações do navegador/celular."
+        );
+        return;
+      }
+
+      if (!vapidPublicKey()) {
+        setNotificationStatus(
+          "Permissão concedida ✅ Com o app aberto, o alerta já aparece e notifica. " +
+          "Para chegar com o app fechado, falta configurar a chave pública de push e a Edge Function (ver README)."
+        );
+        showToast("Notificações permitidas neste celular 🔔");
+        return;
+      }
+
+      const registration = await serviceWorkerRegistration();
+      if (!registration) throw new Error("Service worker indisponível.");
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey())
+        });
+      }
+      const subscriptionJson = subscription.toJSON();
+      const { error } = await client
+        .from("push_subscriptions")
+        .upsert(
+          {
+            member_id: identity.memberId,
+            endpoint: subscription.endpoint,
+            subscription: subscriptionJson,
+            updated_at: nowIso()
+          },
+          { onConflict: "endpoint" }
+        );
+      if (error) throw error;
+      setNotificationStatus(
+        "✅ Notificações ativadas neste celular para o seu perfil. " +
+        "Os alertas dos pais chegam mesmo com o app fechado."
+      );
+      showToast("Notificações ativadas neste celular 🔔");
+    } catch (error) {
+      console.warn("Falha ao ativar notificações.", error);
+      setNotificationStatus(alertErrorMessage(error));
+    } finally {
+      if (button) button.disabled = false;
+      refreshNotificationUi();
+    }
+  }
+
   async function resolveIdentity() {
     if (!client || !session || !session.user) {
       setIdentity({ status: "local" });
@@ -1021,6 +1552,7 @@ const sync = (() => {
     lastSyncedJson = null;
     lastRemoteUpdatedAt = null;
     pendingRemote = null;
+    stopAlerts();
   }
 
   async function onSessionChanged(newSession) {
@@ -1032,12 +1564,17 @@ const sync = (() => {
       stopSync();
       setIdentity({ status: "local" });
       setLocalStatus();
+      refreshNotificationUi();
       return;
     }
     if (userId !== previousUserId) {
       stopSync();
       await resolveIdentity();
       // A conta pode ter mudado enquanto o perfil era confirmado.
+      if (!session || !session.user || session.user.id !== userId) return;
+      subscribeAlerts();
+      refreshNotificationUi();
+      await checkRecentAlerts();
       if (!session || !session.user || session.user.id !== userId) return;
       await initialSync();
     }
@@ -1101,6 +1638,9 @@ const sync = (() => {
       syncNowButton.addEventListener("click", async () => {
         if (!client || !session) return;
         if (identity.status !== "linked") await resolveIdentity();
+        subscribeAlerts();
+        refreshNotificationUi();
+        await checkRecentAlerts();
         if (initialSyncDoneFor === null) {
           await initialSync();
           return;
@@ -1131,9 +1671,49 @@ const sync = (() => {
       });
     }
 
+    const parentAlertCard = document.getElementById("parentAlertCard");
+    if (parentAlertCard) {
+      parentAlertCard.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const targetInput = parentAlertCard.querySelector(
+          "input[name='alertTarget']:checked"
+        );
+        const message = document.getElementById("alertMessage").value;
+        sendFamilyAlert(targetInput ? targetInput.value : "ambos", message);
+      });
+      parentAlertCard.querySelectorAll("[data-alert-message]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const messageInput = document.getElementById("alertMessage");
+          messageInput.value = button.dataset.alertMessage;
+          messageInput.focus();
+          setAlertSendStatus("");
+        });
+      });
+    }
+
+    const acknowledgeButton = document.getElementById("acknowledgeAlertButton");
+    if (acknowledgeButton) {
+      acknowledgeButton.addEventListener("click", acknowledgeActiveAlert);
+    }
+
+    const enableNotificationsButton =
+      document.getElementById("enableNotificationsButton");
+    if (enableNotificationsButton) {
+      enableNotificationsButton.addEventListener("click", enableNotifications);
+    }
+
     window.addEventListener("online", () => {
       if (session && isDirty()) schedulePush();
+      if (session && isLinkedChild()) checkRecentAlerts();
     });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && session && isLinkedChild()) {
+        checkRecentAlerts();
+      }
+    });
+
+    refreshNotificationUi();
   }
 
   function init() {

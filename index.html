@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#6d28d9">
-  <meta name="description" content="Central da Família + Desafio em Família: compras, tarefas, recados, votação, pontos e ranking.">
+  <meta name="description" content="Central da Família + Desafio em Família: compras, tarefas, recados, votação, pontos, ranking e alertas dos pais.">
   <title>Central da Família</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -60,6 +60,51 @@
         </div>
         <span id="weekLabel" class="pill"></span>
       </div>
+
+      <form id="parentAlertCard" class="card form-card parent-alert" hidden>
+        <div>
+          <p class="eyebrow">Só para os pais</p>
+          <h3>📣 Chamar atenção</h3>
+          <p class="hint">
+            Envie um alerta com som e vibração para a Bia, para o Jorge ou para os dois.
+            Com o app aberto ele aparece na tela na hora; com as notificações ativadas,
+            também chega com o app fechado.
+          </p>
+        </div>
+
+        <fieldset class="alert-targets">
+          <legend>Para quem?</legend>
+          <label class="alert-target">
+            <input type="radio" name="alertTarget" value="bia">
+            <span id="alertTargetBiaName">Bia</span>
+          </label>
+          <label class="alert-target">
+            <input type="radio" name="alertTarget" value="jorge">
+            <span id="alertTargetJorgeName">Jorge</span>
+          </label>
+          <label class="alert-target">
+            <input type="radio" name="alertTarget" value="ambos" checked>
+            <span>Os dois</span>
+          </label>
+        </fieldset>
+
+        <div class="alert-shortcuts" aria-label="Mensagens rápidas">
+          <button class="button button--small button--secondary" type="button" data-alert-message="Almoço pronto! 🍽️">Almoço pronto! 🍽️</button>
+          <button class="button button--small button--secondary" type="button" data-alert-message="Voltem pra casa 🏠">Voltem pra casa 🏠</button>
+          <button class="button button--small button--secondary" type="button" data-alert-message="Tomem cuidado ⚠️">Tomem cuidado ⚠️</button>
+          <button class="button button--small button--secondary" type="button" data-alert-message="Venham aqui, por favor">Venham aqui, por favor</button>
+        </div>
+
+        <div class="field">
+          <label for="alertMessage">Mensagem do alerta</label>
+          <textarea id="alertMessage" rows="2" maxlength="240" placeholder="Ex.: almoço pronto, venham pra mesa! 🍽️" required></textarea>
+        </div>
+
+        <div class="form-actions">
+          <p id="alertSendStatus" class="hint" role="status" aria-live="polite"></p>
+          <button id="sendAlertButton" class="button parent-alert__send" type="submit">📣 Enviar alerta</button>
+        </div>
+      </form>
 
       <div class="stats" aria-label="Resumo rápido">
         <article class="stat stat--purple">
@@ -339,6 +384,23 @@
         </div>
       </article>
 
+      <article class="card form-card" aria-labelledby="notifications-title">
+        <h3 id="notifications-title">🔔 Notificações neste celular</h3>
+        <p class="hint">
+          Ative para receber os alertas dos pais mesmo com o aplicativo fechado.
+          Cada pessoa deve ativar no próprio celular, depois de entrar com o próprio e-mail.
+          No <strong>Android</strong>, abra pelo <strong>Chrome</strong> atualizado e permita as
+          notificações; adicionar à tela inicial ajuda a abrir rápido, mas não é obrigatório
+          para o push funcionar. No iPhone, é preciso adicionar à tela inicial (iOS 16.4+).
+        </p>
+        <div class="button-row">
+          <button id="enableNotificationsButton" class="button" type="button">Ativar notificações neste celular</button>
+        </div>
+        <p id="notificationStatus" class="hint" role="status" aria-live="polite">
+          Entre com seu e-mail e toque no botão para ativar neste aparelho.
+        </p>
+      </article>
+
       <form id="settingsForm" class="card form-card">
         <h3>Nomes da família</h3>
         <p id="memberNamesHint" class="hint">Entre com o seu e-mail e vincule o seu perfil para alterar o seu nome. Os nomes dos outros ficam bloqueados.</p>
@@ -369,6 +431,19 @@
     <button type="button" data-nav="desafio"><span aria-hidden="true">🏆</span>Desafio</button>
     <button type="button" data-nav="ajustes"><span aria-hidden="true">⚙️</span>Ajustes</button>
   </nav>
+
+  <div id="familyAlertOverlay" class="family-alert-overlay" role="alertdialog" aria-modal="true"
+       aria-labelledby="familyAlertTitle" aria-describedby="familyAlertMessage" hidden>
+    <div class="family-alert-card">
+      <p class="family-alert-card__icon" aria-hidden="true">📣</p>
+      <p id="familyAlertSender" class="eyebrow">Alerta da família</p>
+      <h2 id="familyAlertTitle">Chamando sua atenção!</h2>
+      <p id="familyAlertMessage" class="family-alert-card__message"></p>
+      <p id="familyAlertTime" class="hint"></p>
+      <button id="acknowledgeAlertButton" class="button family-alert-card__button" type="button">Vi! 👍</button>
+      <p id="familyAlertStatus" class="hint" role="status" aria-live="polite"></p>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <noscript><p class="noscript">Este aplicativo precisa de JavaScript ativado para funcionar.</p></noscript>
