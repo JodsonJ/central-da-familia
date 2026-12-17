@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#6d28d9">
+  <meta name="description" content="Central da Família + Desafio em Família: compras, tarefas, recados, votação, pontos e ranking.">
+  <title>Central da Família</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0" defer></script>
+  <script src="supabase-config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+  <header class="hero">
+    <div class="hero__inner">
+      <div class="brand">
+        <img class="brand__icon" src="icons/icon.svg" alt="" width="54" height="54">
+        <div>
+          <p class="eyebrow">Central da Família</p>
+          <h1 id="greeting">Olá, família!</h1>
+          <p class="hero__subtitle">Compras, tarefas, recados e o Desafio em Família em um só lugar.</p>
+        </div>
+      </div>
+
+      <section class="who" aria-labelledby="who-title">
+        <h2 id="who-title">Quem está usando?</h2>
+        <div id="memberChips" class="member-chips" role="group" aria-label="Selecionar membro da família"></div>
+      </section>
+    </div>
+  </header>
+
+  <div id="syncBanner" class="sync-banner" role="status">
+    <p><span id="syncBannerDot" class="sync-dot sync-dot--local" aria-hidden="true"></span><span id="syncBannerText">Modo local: os dados estão só neste aparelho.</span></p>
+    <button id="syncBannerButton" class="button button--small button--ghost" type="button">Entrar para sincronizar</button>
+  </div>
+
+  <div id="exampleBanner" class="example-banner" hidden>
+    <p><strong>Dados de exemplo:</strong> alguns itens vieram só para vocês testarem o app.</p>
+    <button id="deleteExamplesTop" class="button button--small button--ghost" type="button">Apagar exemplos</button>
+  </div>
+
+  <main id="conteudo" class="layout" tabindex="-1">
+    <!-- INÍCIO -->
+    <section class="view is-active" data-view="inicio" aria-labelledby="inicio-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Resumo</p>
+          <h2 id="inicio-title">Como está a casa hoje?</h2>
+        </div>
+        <span id="weekLabel" class="pill"></span>
+      </div>
+
+      <div class="stats" aria-label="Resumo rápido">
+        <article class="stat stat--purple">
+          <span class="stat__label">Compras pendentes</span>
+          <strong id="pendingShoppingCount">0</strong>
+          <span>itens para comprar</span>
+        </article>
+        <article class="stat stat--orange">
+          <span class="stat__label">Tarefas abertas</span>
+          <strong id="pendingTasksCount">0</strong>
+          <span>esperando alguém</span>
+        </article>
+        <article class="stat stat--green">
+          <span class="stat__label">Líder da semana</span>
+          <strong id="leaderName" class="stat__name">—</strong>
+          <span id="leaderPoints">0 pontos</span>
+        </article>
+      </div>
+
+      <div class="grid grid--2">
+        <article class="card">
+          <div class="card__heading">
+            <h3>🏆 Ranking da semana</h3>
+            <button class="text-button" type="button" data-go="desafio">Ver desafio</button>
+          </div>
+          <ol id="rankingPreview" class="ranking"></ol>
+        </article>
+
+        <article class="card">
+          <div class="card__heading">
+            <h3>✅ Próximas tarefas</h3>
+            <button class="text-button" type="button" data-go="tarefas">Ver todas</button>
+          </div>
+          <ul id="nextTasks" class="compact-list"></ul>
+        </article>
+
+        <article class="card">
+          <div class="card__heading">
+            <h3>🛒 Lista de compras</h3>
+            <button class="text-button" type="button" data-go="compras">Abrir lista</button>
+          </div>
+          <ul id="shoppingPreview" class="compact-list"></ul>
+        </article>
+
+        <article class="card">
+          <div class="card__heading">
+            <h3>📌 Últimos recados</h3>
+            <button class="text-button" type="button" data-go="mural">Abrir mural</button>
+          </div>
+          <ul id="notesPreview" class="compact-list"></ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- COMPRAS -->
+    <section class="view" data-view="compras" aria-labelledby="compras-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Mercado</p>
+          <h2 id="compras-title">🛒 Lista de compras</h2>
+        </div>
+        <button id="clearBought" class="button button--ghost" type="button">Limpar comprados</button>
+      </div>
+
+      <form id="shoppingForm" class="card form-card">
+        <label for="shoppingTitle">O que precisa comprar?</label>
+        <div class="inline-form">
+          <input id="shoppingTitle" name="title" type="text" maxlength="80" placeholder="Ex.: leite, ovos, papel higiênico…" autocomplete="off" required>
+          <button class="button" type="submit">Adicionar</button>
+        </div>
+        <p class="hint">O item entra com o nome de quem está usando o app agora.</p>
+      </form>
+
+      <article class="card">
+        <ul id="shoppingList" class="item-list"></ul>
+        <p id="shoppingEmpty" class="empty" hidden>Nada na lista. A geladeira está abastecida ou alguém esqueceu de anotar? 😄</p>
+      </article>
+    </section>
+
+    <!-- TAREFAS -->
+    <section class="view" data-view="tarefas" aria-labelledby="tarefas-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Casa em ordem</p>
+          <h2 id="tarefas-title">✅ Tarefas da casa</h2>
+        </div>
+        <span class="pill">Concluir rende pontos</span>
+      </div>
+
+      <form id="taskForm" class="card form-card">
+        <div class="form-grid">
+          <div class="field field--wide">
+            <label for="taskTitle">Nova tarefa</label>
+            <input id="taskTitle" name="title" type="text" maxlength="90" placeholder="Ex.: lavar a louça do jantar" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label for="taskAssignee">Responsável</label>
+            <select id="taskAssignee" name="assignee"></select>
+          </div>
+          <div class="field">
+            <label for="taskPoints">Pontos</label>
+            <select id="taskPoints" name="points">
+              <option value="5">5 pontos</option>
+              <option value="10" selected>10 pontos</option>
+              <option value="15">15 pontos</option>
+              <option value="20">20 pontos</option>
+              <option value="30">30 pontos</option>
+            </select>
+          </div>
+        </div>
+        <button class="button" type="submit">Adicionar tarefa</button>
+        <p class="hint">Quem tocar em “Concluir” ganha os pontos — mesmo se a tarefa estava com outra pessoa.</p>
+      </form>
+
+      <article class="card">
+        <h3>Para fazer</h3>
+        <ul id="taskList" class="item-list"></ul>
+        <p id="tasksEmpty" class="empty" hidden>Nenhuma tarefa aberta. Casa em paz! 🎉</p>
+      </article>
+
+      <article class="card">
+        <h3>Concluídas</h3>
+        <ul id="doneTaskList" class="item-list"></ul>
+        <p id="doneTasksEmpty" class="empty" hidden>Ainda nada concluído por aqui.</p>
+      </article>
+    </section>
+
+    <!-- MURAL -->
+    <section class="view" data-view="mural" aria-labelledby="mural-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Recados</p>
+          <h2 id="mural-title">📌 Mural da família</h2>
+        </div>
+      </div>
+
+      <form id="noteForm" class="card form-card">
+        <label for="noteText">Deixar um recado</label>
+        <textarea id="noteText" name="text" rows="3" maxlength="280" placeholder="Ex.: hoje chego mais tarde, podem jantar sem mim ❤️" required></textarea>
+        <div class="form-actions">
+          <span class="hint">Publicado como <strong id="noteAuthorName">—</strong></span>
+          <button class="button" type="submit">Publicar recado</button>
+        </div>
+      </form>
+
+      <div id="notesList" class="notes-grid"></div>
+      <p id="notesEmpty" class="empty card" hidden>Nenhum recado ainda. Que tal estrear o mural?</p>
+    </section>
+
+    <!-- VOTAÇÃO -->
+    <section class="view" data-view="votacao" aria-labelledby="votacao-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Decisão em família</p>
+          <h2 id="votacao-title">🗳️ Votação</h2>
+        </div>
+      </div>
+
+      <article class="card poll-card">
+        <p class="eyebrow">Votação atual</p>
+        <h3 id="pollQuestion">—</h3>
+        <p class="hint">Cada membro tem um voto. Troque o perfil no topo para votar como outra pessoa neste aparelho.</p>
+        <div id="pollOptions" class="poll-options"></div>
+        <p id="pollSummary" class="hint"></p>
+      </article>
+
+      <form id="pollForm" class="card form-card">
+        <h3>Criar nova votação</h3>
+        <div class="field">
+          <label for="newPollQuestion">Pergunta</label>
+          <input id="newPollQuestion" type="text" maxlength="100" placeholder="Ex.: qual filme vamos ver no sábado?" required>
+        </div>
+        <div class="field">
+          <label for="newPollOptions">Opções <span class="hint">(uma por linha, pelo menos 2)</span></label>
+          <textarea id="newPollOptions" rows="4" placeholder="Comédia&#10;Ação&#10;Animação&#10;Terror (coragem!)" required></textarea>
+        </div>
+        <button class="button" type="submit">Começar votação</button>
+        <p class="hint">A votação nova substitui a atual para toda a família.</p>
+      </form>
+    </section>
+
+    <!-- DESAFIO -->
+    <section class="view" data-view="desafio" aria-labelledby="desafio-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Desafio em Família</p>
+          <h2 id="desafio-title">🏆 Ranking e recompensas</h2>
+        </div>
+        <span id="challengeWeekLabel" class="pill"></span>
+      </div>
+
+      <div class="grid grid--2">
+        <article class="card">
+          <h3>Ranking da semana</h3>
+          <ol id="rankingList" class="ranking ranking--large"></ol>
+          <p class="hint">A semana vai de segunda a domingo. Tarefas concluídas e pontos extras entram aqui.</p>
+        </article>
+
+        <article class="card">
+          <h3>🎁 Recompensas</h3>
+          <ul id="rewardsList" class="item-list"></ul>
+          <p id="rewardsEmpty" class="empty" hidden>Nenhuma recompensa cadastrada.</p>
+          <form id="rewardForm" class="inline-form inline-form--spaced">
+            <label class="sr-only" for="rewardTitle">Nova recompensa</label>
+            <input id="rewardTitle" type="text" maxlength="90" placeholder="Nova recompensa…" autocomplete="off" required>
+            <button class="button button--secondary" type="submit">Adicionar</button>
+          </form>
+        </article>
+      </div>
+
+      <form id="pointsForm" class="card form-card">
+        <h3>⭐ Dar pontos extras</h3>
+        <p class="hint">Para boas ações fora das tarefas: ajudar nos estudos, treinar, organizar algo sem ninguém pedir… Os pontos vão para <strong id="pointsMemberName">—</strong>.</p>
+        <div class="form-grid">
+          <div class="field field--wide">
+            <label for="pointsReason">Motivo</label>
+            <input id="pointsReason" type="text" maxlength="80" placeholder="Ex.: ajudou a guardar as compras" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label for="pointsAmount">Pontos</label>
+            <select id="pointsAmount">
+              <option value="5">5</option>
+              <option value="10" selected>10</option>
+              <option value="15">15</option>
+              <option value="20">20</option>
+            </select>
+          </div>
+        </div>
+        <button class="button" type="submit">Creditar pontos</button>
+      </form>
+
+      <article class="card">
+        <h3>Histórico de pontos</h3>
+        <ul id="pointsHistory" class="item-list"></ul>
+        <p id="pointsHistoryEmpty" class="empty" hidden>Nenhum ponto registrado ainda.</p>
+      </article>
+    </section>
+
+    <!-- AJUSTES -->
+    <section class="view" data-view="ajustes" aria-labelledby="ajustes-title" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Personalizar</p>
+          <h2 id="ajustes-title">⚙️ Ajustes</h2>
+        </div>
+      </div>
+
+      <article class="card form-card" aria-labelledby="account-title">
+        <h3 id="account-title">☁️ Conta e sincronização</h3>
+        <p id="syncStatus" class="sync-status" role="status" aria-live="polite">
+          <span id="syncStatusDot" class="sync-dot sync-dot--local" aria-hidden="true"></span>
+          <span id="syncStatusText">Modo local: os dados estão só neste aparelho.</span>
+        </p>
+        <p class="hint">
+          Entre com o seu e-mail para compartilhar compras, tarefas, recados, votação e pontos
+          com toda a família. A gente envia um <strong>link de acesso</strong> para o seu e-mail —
+          sem senha para decorar. Só os e-mails autorizados da família conseguem ver os dados.
+        </p>
+
+        <form id="loginForm">
+          <label for="loginEmail">Seu e-mail</label>
+          <div class="inline-form">
+            <input id="loginEmail" name="email" type="email" placeholder="voce@exemplo.com" autocomplete="email" required>
+            <button id="loginButton" class="button" type="submit">Enviar link de acesso</button>
+          </div>
+          <p id="loginMessage" class="hint" role="status" aria-live="polite"></p>
+        </form>
+
+        <div id="accountInfo" hidden>
+          <p class="hint">Você está conectado como <strong id="accountEmail">—</strong>.</p>
+          <div class="button-row">
+            <button id="syncNowButton" class="button button--secondary" type="button">Sincronizar agora</button>
+            <button id="signOutButton" class="button button--ghost" type="button">Sair da conta</button>
+          </div>
+        </div>
+      </article>
+
+      <form id="settingsForm" class="card form-card">
+        <h3>Nomes da família</h3>
+        <p class="hint">Os nomes valem para toda a família quando a sincronização está ativa.</p>
+        <div id="memberNameFields" class="form-grid"></div>
+        <button class="button" type="submit">Salvar nomes</button>
+      </form>
+
+      <article class="card">
+        <h3>Dados da família</h3>
+        <p class="hint">
+          Sem login, tudo fica salvo só neste navegador. Com login, as alterações são
+          sincronizadas com os outros aparelhos da família — apagar aqui apaga para todos.
+        </p>
+        <div class="button-row">
+          <button id="deleteExamples" class="button button--secondary" type="button">Apagar dados de exemplo</button>
+          <button id="resetAll" class="button button--danger" type="button">Apagar tudo e recomeçar</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" aria-label="Navegação principal">
+    <button type="button" data-nav="inicio" class="is-active" aria-current="page"><span aria-hidden="true">🏠</span>Início</button>
+    <button type="button" data-nav="compras"><span aria-hidden="true">🛒</span>Compras</button>
+    <button type="button" data-nav="tarefas"><span aria-hidden="true">✅</span>Tarefas</button>
+    <button type="button" data-nav="mural"><span aria-hidden="true">📌</span>Mural</button>
+    <button type="button" data-nav="votacao"><span aria-hidden="true">🗳️</span>Votação</button>
+    <button type="button" data-nav="desafio"><span aria-hidden="true">🏆</span>Desafio</button>
+    <button type="button" data-nav="ajustes"><span aria-hidden="true">⚙️</span>Ajustes</button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <noscript><p class="noscript">Este aplicativo precisa de JavaScript ativado para funcionar.</p></noscript>
+</body>
+</html>
