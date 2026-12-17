@@ -6,10 +6,13 @@
 --      https://oodaqyfacfwsniuylfjm.supabase.co
 --   2. Vá em SQL Editor → New query, cole TODO este arquivo e clique em Run.
 --      Pode rodar de novo se precisar: ele foi feito para ser idempotente.
---   3. Depois, insira os e-mails da família na tabela family_allowlist
---      (exemplo comentado no final deste arquivo). Use letras minúsculas.
+--   3. Depois, insira os e-mails da família na tabela family_allowlist,
+--      cada um com o seu member_id ('jodson', 'sara', 'bia' ou 'jorge';
+--      exemplo comentado no final deste arquivo). Use letras minúsculas.
 --      Só quem estiver nessa lista consegue ler/alterar os dados,
---      mesmo que outra pessoa crie conta e faça login no app.
+--      mesmo que outra pessoa crie conta e faça login no app. O
+--      member_id é o perfil travado daquele login: não há troca manual
+--      de perfil dentro do aplicativo.
 --   4. Configure as URLs de retorno do login (Authentication → URL
 --      Configuration):
 --        Site URL:      https://jodsonj.github.io/central-da-familia/
@@ -26,15 +29,44 @@
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
--- 1) Lista de e-mails autorizados da família
+-- 1) Lista de e-mails autorizados da família, com o perfil de cada um
 --    RLS ligado e NENHUMA policy para clientes: ninguém lê nem altera
 --    esta tabela pelo aplicativo. Só você, aqui no SQL Editor.
+--    member_id liga o e-mail ao perfil do app ('jodson', 'sara', 'bia'
+--    ou 'jorge') e pode ficar nulo até o vínculo ser informado.
 -- ---------------------------------------------------------------------
 create table if not exists public.family_allowlist (
   email text primary key,
+  member_id text,
   created_at timestamptz not null default now(),
-  constraint family_allowlist_email_lowercase check (email = lower(email))
+  constraint family_allowlist_email_lowercase check (email = lower(email)),
+  constraint family_allowlist_member_id_check
+    check (member_id is null or member_id in ('jodson', 'sara', 'bia', 'jorge'))
 );
+
+-- Para quem já tinha rodado o schema antigo, sem a coluna member_id:
+alter table public.family_allowlist
+  add column if not exists member_id text;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'family_allowlist_member_id_check'
+      and conrelid = 'public.family_allowlist'::regclass
+  ) then
+    alter table public.family_allowlist
+      add constraint family_allowlist_member_id_check
+      check (member_id is null or member_id in ('jodson', 'sara', 'bia', 'jorge'));
+  end if;
+end;
+$$;
+
+-- Um perfil pertence a um único e-mail (evita dois logins como a mesma pessoa).
+create unique index if not exists family_allowlist_member_id_unique
+  on public.family_allowlist (member_id)
+  where member_id is not null;
 
 alter table public.family_allowlist enable row level security;
 
@@ -79,6 +111,30 @@ $$;
 
 revoke all on function public.is_family_member() from public, anon;
 grant execute on function public.is_family_member() to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 3b) Qual é o perfil (member_id) do usuário logado?
+--     O app chama esta RPC ao entrar e trava o perfil nesse membro,
+--     sem opção de trocar para outra pessoa. Retorna null quando o
+--     e-mail não está na lista ou o member_id ainda não foi informado.
+--     SECURITY DEFINER para consultar a allowlist sem expor os e-mails
+--     (a tabela continua sem policies para clientes).
+-- ---------------------------------------------------------------------
+create or replace function public.my_family_member()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select member_id
+  from public.family_allowlist
+  where email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  limit 1;
+$$;
+
+revoke all on function public.my_family_member() from public, anon;
+grant execute on function public.my_family_member() to authenticated;
 
 -- ---------------------------------------------------------------------
 -- 4) Atualizar updated_at automaticamente a cada gravação
@@ -157,22 +213,23 @@ end;
 $$;
 
 -- =====================================================================
--- 7) PASSO MANUAL: cadastre os e-mails da família
+-- 7) PASSO MANUAL: cadastre os e-mails da família com o perfil de cada um
 -- =====================================================================
 -- Tire o comentário das linhas abaixo, troque pelos e-mails reais
 -- (Jodson, Sara, Bia e Jorge, sempre em letras minúsculas) e rode
--- este trecho no SQL Editor. Não coloque os e-mails reais neste
--- arquivo no GitHub se não quiser deixá-los públicos no repositório.
+-- este trecho no SQL Editor. O member_id é o perfil travado daquele
+-- login. Não coloque os e-mails reais neste arquivo no GitHub se não
+-- quiser deixá-los públicos no repositório.
 --
--- insert into public.family_allowlist (email) values
---   ('email-do-jodson@exemplo.com'),
---   ('email-da-sara@exemplo.com'),
---   ('email-da-bia@exemplo.com'),
---   ('email-do-jorge@exemplo.com')
--- on conflict (email) do nothing;
+-- insert into public.family_allowlist (email, member_id) values
+--   ('email-do-jodson@exemplo.com', 'jodson'),
+--   ('email-da-sara@exemplo.com', 'sara'),
+--   ('email-da-bia@exemplo.com', 'bia'),
+--   ('email-do-jorge@exemplo.com', 'jorge')
+-- on conflict (email) do update set member_id = excluded.member_id;
 --
--- Para conferir quem está autorizado:
--- select email, created_at from public.family_allowlist order by email;
+-- Para conferir quem está autorizado e com qual perfil:
+-- select email, member_id, created_at from public.family_allowlist order by email;
 --
 -- Para remover alguém:
 -- delete from public.family_allowlist where email = 'pessoa@exemplo.com';
