@@ -20,6 +20,11 @@
 --                       http://localhost:8000
 --                       http://localhost:8000/
 --      Sem isso, o link mágico do e-mail não volta para o aplicativo.
+--   5. O recurso "Chamar atenção" usa as tabelas family_alerts e
+--      push_subscriptions criadas abaixo. Com o app aberto, o alerta
+--      chega por realtime. Para notificação com o app fechado, ainda
+--      é preciso publicar a Edge Function e o Database Webhook
+--      descritos no README (seção "Alertas dos pais e notificações").
 --
 -- SEGURANÇA:
 --   - A chave publishable do front-end é pública; quem protege os dados
@@ -191,29 +196,243 @@ create policy "familia pode atualizar o estado"
 --  "Apagar tudo" no app apenas grava um estado vazio por cima.)
 
 -- ---------------------------------------------------------------------
--- 6) Realtime: avisar os outros aparelhos quando o estado mudar
+-- 6) Alertas "Chamar atenção" (só os pais enviam para Bia/Jorge)
+--    O app cria uma linha por filho: ao escolher "os dois", ele insere
+--    uma linha para 'bia' e outra para 'jorge', para cada um confirmar
+--    a ciência separadamente. O valor 'ambos' também é aceito pelo
+--    banco/Edge Function para um alerta único dirigido aos dois.
+-- ---------------------------------------------------------------------
+create table if not exists public.family_alerts (
+  id uuid primary key default gen_random_uuid(),
+  sender_member_id text not null
+    check (sender_member_id in ('jodson', 'sara')),
+  target_member_id text not null
+    check (target_member_id in ('bia', 'jorge', 'ambos')),
+  message text not null
+    check (char_length(btrim(message)) between 1 and 240),
+  created_at timestamptz not null default now(),
+  acknowledged_at timestamptz,
+  acknowledged_by text
+    check (acknowledged_by is null or acknowledged_by in ('bia', 'jorge')),
+  constraint family_alerts_acknowledgement_pair
+    check ((acknowledged_at is null) = (acknowledged_by is null))
+);
+
+create index if not exists family_alerts_target_created_idx
+  on public.family_alerts (target_member_id, created_at desc);
+
+alter table public.family_alerts enable row level security;
+alter table public.family_alerts replica identity full;
+
+-- Proteção extra no banco: depois de criado, um alerta só pode mudar
+-- nos campos de ciência (acknowledged_at/acknowledged_by). Mensagem,
+-- remetente, destino e data são imutáveis pelo aplicativo, e um
+-- alerta já confirmado não pode ser alterado de novo.
+create or replace function public.family_alerts_protect_update()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.id is distinct from old.id
+     or new.sender_member_id is distinct from old.sender_member_id
+     or new.target_member_id is distinct from old.target_member_id
+     or new.message is distinct from old.message
+     or new.created_at is distinct from old.created_at then
+    raise exception 'Um alerta da família não pode ser alterado depois de enviado.';
+  end if;
+
+  if old.acknowledged_at is not null then
+    raise exception 'Este alerta já foi confirmado.';
+  end if;
+
+  if new.acknowledged_at is null or new.acknowledged_by is null then
+    raise exception 'A confirmação precisa informar quem viu e quando.';
+  end if;
+
+  if not (
+    new.acknowledged_by = old.target_member_id
+    or (old.target_member_id = 'ambos' and new.acknowledged_by in ('bia', 'jorge'))
+  ) then
+    raise exception 'Só o filho que recebeu o alerta pode confirmar a ciência.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists family_alerts_protect_update on public.family_alerts;
+create trigger family_alerts_protect_update
+  before update on public.family_alerts
+  for each row
+  execute function public.family_alerts_protect_update();
+
+revoke all on table public.family_alerts from anon, authenticated;
+grant select, insert, update on table public.family_alerts to authenticated;
+
+-- Membros da família podem ler os alertas (o app mostra apenas os do
+-- próprio perfil; os pais conseguem acompanhar o que enviaram).
+drop policy if exists "familia pode ler alertas" on public.family_alerts;
+create policy "familia pode ler alertas"
+  on public.family_alerts
+  for select
+  to authenticated
+  using (public.is_family_member());
+
+-- SOMENTE Jodson e Sara enviam, e ninguém finge ser o outro pai/mãe:
+-- sender_member_id precisa ser exatamente o perfil do login.
+drop policy if exists "pais podem enviar alertas" on public.family_alerts;
+create policy "pais podem enviar alertas"
+  on public.family_alerts
+  for insert
+  to authenticated
+  with check (
+    public.my_family_member() in ('jodson', 'sara')
+    and sender_member_id = public.my_family_member()
+    and acknowledged_at is null
+    and acknowledged_by is null
+  );
+
+-- Só o filho alvo confirma a ciência, em nome dele mesmo.
+drop policy if exists "filho pode confirmar alerta" on public.family_alerts;
+create policy "filho pode confirmar alerta"
+  on public.family_alerts
+  for update
+  to authenticated
+  using (
+    acknowledged_at is null
+    and (
+      target_member_id = public.my_family_member()
+      or (
+        target_member_id = 'ambos'
+        and public.my_family_member() in ('bia', 'jorge')
+      )
+    )
+  )
+  with check (
+    acknowledged_at is not null
+    and acknowledged_by = public.my_family_member()
+    and (
+      target_member_id = public.my_family_member()
+      or (
+        target_member_id = 'ambos'
+        and public.my_family_member() in ('bia', 'jorge')
+      )
+    )
+  );
+
+-- Sem policy de delete: alertas não são apagados pelo aplicativo.
+
+-- ---------------------------------------------------------------------
+-- 7) Inscrições de Web Push de cada celular
+--    Cada membro só enxerga/gerencia as inscrições do próprio perfil.
+--    A Edge Function usa a service role (só no servidor) para ler os
+--    destinos dos filhos e enviar a notificação com o app fechado.
+-- ---------------------------------------------------------------------
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  member_id text not null
+    check (member_id in ('jodson', 'sara', 'bia', 'jorge')),
+  endpoint text not null unique
+    check (char_length(endpoint) between 1 and 2048),
+  subscription jsonb not null
+    check (jsonb_typeof(subscription) = 'object'),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists push_subscriptions_member_idx
+  on public.push_subscriptions (member_id);
+
+alter table public.push_subscriptions enable row level security;
+
+create or replace function public.push_subscriptions_touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists push_subscriptions_touch_updated_at
+  on public.push_subscriptions;
+create trigger push_subscriptions_touch_updated_at
+  before update on public.push_subscriptions
+  for each row
+  execute function public.push_subscriptions_touch_updated_at();
+
+revoke all on table public.push_subscriptions from anon, authenticated;
+grant select, insert, update, delete
+  on table public.push_subscriptions to authenticated;
+
+drop policy if exists "membro le as proprias inscricoes push"
+  on public.push_subscriptions;
+create policy "membro le as proprias inscricoes push"
+  on public.push_subscriptions
+  for select
+  to authenticated
+  using (member_id = public.my_family_member());
+
+drop policy if exists "membro cria as proprias inscricoes push"
+  on public.push_subscriptions;
+create policy "membro cria as proprias inscricoes push"
+  on public.push_subscriptions
+  for insert
+  to authenticated
+  with check (member_id = public.my_family_member());
+
+drop policy if exists "membro atualiza as proprias inscricoes push"
+  on public.push_subscriptions;
+create policy "membro atualiza as proprias inscricoes push"
+  on public.push_subscriptions
+  for update
+  to authenticated
+  using (member_id = public.my_family_member())
+  with check (member_id = public.my_family_member());
+
+drop policy if exists "membro apaga as proprias inscricoes push"
+  on public.push_subscriptions;
+create policy "membro apaga as proprias inscricoes push"
+  on public.push_subscriptions
+  for delete
+  to authenticated
+  using (member_id = public.my_family_member());
+
+-- ---------------------------------------------------------------------
+-- 8) Realtime: avisar os outros aparelhos quando o estado mudar e
+--    entregar alertas na hora para quem estiver com o app aberto
 -- ---------------------------------------------------------------------
 do $$
+declare
+  table_name text;
 begin
-  if not exists (
-    select 1
-    from pg_publication_tables
-    where pubname = 'supabase_realtime'
-      and schemaname = 'public'
-      and tablename = 'family_state'
-  ) then
-    alter publication supabase_realtime add table public.family_state;
-  end if;
+  foreach table_name in array array['family_state', 'family_alerts']
+  loop
+    if not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = table_name
+    ) then
+      execute format(
+        'alter publication supabase_realtime add table public.%I',
+        table_name
+      );
+    end if;
+  end loop;
 exception
   when undefined_object then
     -- Publicação de realtime ainda não existe neste projeto:
-    -- o app continua sincronizando ao abrir e por verificação periódica.
+    -- o estado continua por verificação periódica e os alertas são
+    -- conferidos ao abrir o app; o push depende da Edge Function.
     raise notice 'Publicação supabase_realtime não encontrada; realtime não habilitado.';
 end;
 $$;
 
 -- =====================================================================
--- 7) PASSO MANUAL: cadastre os e-mails da família com o perfil de cada um
+-- 9) PASSO MANUAL: cadastre os e-mails da família com o perfil de cada um
 -- =====================================================================
 -- Tire o comentário das linhas abaixo, troque pelos e-mails reais
 -- (Jodson, Sara, Bia e Jorge, sempre em letras minúsculas) e rode
