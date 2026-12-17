@@ -29,8 +29,13 @@
       </div>
 
       <section class="who" aria-labelledby="who-title">
-        <h2 id="who-title">Quem está usando?</h2>
-        <div id="memberChips" class="member-chips" role="group" aria-label="Selecionar membro da família"></div>
+        <h2 id="who-title">Seu perfil</h2>
+        <div id="currentIdentity" class="current-identity" aria-live="polite">
+          <p class="identity-note">
+            Entre em <strong>Ajustes → Conta e sincronização</strong> para o app reconhecer quem é você.
+            O perfil vem do seu login e não pode ser trocado manualmente.
+          </p>
+        </div>
       </section>
     </div>
   </header>
@@ -125,7 +130,7 @@
           <input id="shoppingTitle" name="title" type="text" maxlength="80" placeholder="Ex.: leite, ovos, papel higiênico…" autocomplete="off" required>
           <button class="button" type="submit">Adicionar</button>
         </div>
-        <p class="hint">O item entra com o nome de quem está usando o app agora.</p>
+        <p class="hint">O item entra com o nome do perfil vinculado ao seu login.</p>
       </form>
 
       <article class="card">
@@ -216,7 +221,7 @@
       <article class="card poll-card">
         <p class="eyebrow">Votação atual</p>
         <h3 id="pollQuestion">—</h3>
-        <p class="hint">Cada membro tem um voto. Troque o perfil no topo para votar como outra pessoa neste aparelho.</p>
+        <p class="hint">Cada membro tem um voto, feito com o próprio login — não dá para votar como outra pessoa.</p>
         <div id="pollOptions" class="poll-options"></div>
         <p id="pollSummary" class="hint"></p>
       </article>
@@ -311,7 +316,8 @@
         <p class="hint">
           Entre com o seu e-mail para compartilhar compras, tarefas, recados, votação e pontos
           com toda a família. A gente envia um <strong>link de acesso</strong> para o seu e-mail —
-          sem senha para decorar. Só os e-mails autorizados da família conseguem ver os dados.
+          sem senha para decorar. Só os e-mails autorizados da família conseguem ver os dados,
+          e cada e-mail fica vinculado ao seu próprio perfil, sem troca manual.
         </p>
 
         <form id="loginForm">
@@ -325,6 +331,7 @@
 
         <div id="accountInfo" hidden>
           <p class="hint">Você está conectado como <strong id="accountEmail">—</strong>.</p>
+          <p id="accountIdentity" class="hint" role="status" aria-live="polite"></p>
           <div class="button-row">
             <button id="syncNowButton" class="button button--secondary" type="button">Sincronizar agora</button>
             <button id="signOutButton" class="button button--ghost" type="button">Sair da conta</button>
@@ -334,9 +341,9 @@
 
       <form id="settingsForm" class="card form-card">
         <h3>Nomes da família</h3>
-        <p class="hint">Os nomes valem para toda a família quando a sincronização está ativa.</p>
+        <p id="memberNamesHint" class="hint">Entre com o seu e-mail e vincule o seu perfil para alterar o seu nome. Os nomes dos outros ficam bloqueados.</p>
         <div id="memberNameFields" class="form-grid"></div>
-        <button class="button" type="submit">Salvar nomes</button>
+        <button class="button" type="submit">Salvar meu nome</button>
       </form>
 
       <article class="card">

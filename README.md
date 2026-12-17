@@ -18,8 +18,10 @@ e instalado na tela inicial do celular.
 
 ## O que já funciona
 
-- **Perfis dos 4 membros** (Jodson, Sara, Bia e Jorge), com nomes editáveis em **Ajustes**
-  e seletor de "quem está usando" no topo. O perfil selecionado é preferência de cada aparelho.
+- **Perfis dos 4 membros** (Jodson, Sara, Bia e Jorge), **sem troca manual de perfil**:
+  quem está usando é definido pelo login — cada e-mail autorizado é vinculado a um
+  `member_id` no Supabase e o topo do app só mostra "Você está usando como …".
+  Em **Ajustes**, cada pessoa altera apenas o próprio nome; os outros ficam bloqueados.
 - **Lista de compras:** adicionar, marcar como comprado, excluir e ver quem adicionou.
   Botão para limpar os itens já comprados.
 - **Tarefas da casa:** adicionar com responsável e pontos; ao concluir, os pontos vão para
@@ -31,7 +33,9 @@ e instalado na tela inicial do celular.
   por boas ações, histórico de pontos e lista de recompensas editável
   (ex.: vencedor escolhe o filme ou o cardápio de domingo).
 - **Login e sincronização:** em **Ajustes → Conta e sincronização**, cada pessoa entra com o
-  próprio e-mail (link mágico, sem senha). O estado inteiro do app é compartilhado:
+  próprio e-mail (link mágico, sem senha) e o app confirma o perfil vinculado àquele
+  e-mail pela RPC `my_family_member`. Sem login, não há troca de perfil: o app mostra um
+  aviso para entrar. O estado inteiro do app é compartilhado:
   a primeira pessoa a entrar envia os dados do aparelho dela; as outras recebem os dados
   da família ao entrar. Alterações sobem automaticamente e chegam aos outros aparelhos
   por realtime (com verificação periódica de reserva). O banner no topo mostra o estado:
@@ -93,27 +97,86 @@ chave publishable já estão em `supabase-config.js`. Faltam estes passos no pai
 
 Isso cria:
 
-- `family_allowlist`: e-mails autorizados. RLS ligado e **nenhuma** policy para clientes —
-  só você gerencia pelo SQL Editor.
+- `family_allowlist`: e-mails autorizados, cada um com o seu `member_id`
+  (`jodson`, `sara`, `bia` ou `jorge`). RLS ligado e **nenhuma** policy para clientes —
+  só você gerencia pelo SQL Editor. A RPC `my_family_member()` devolve ao app apenas o
+  perfil do e-mail logado, sem expor a lista.
 - `family_state`: uma única linha (`id = 'familia'`) com o estado do app em JSON.
   Só lê/cria/atualiza quem está logado **e** com o e-mail na allowlist. Sem delete pelo app.
 - Realtime habilitado para avisar os outros aparelhos quando algo mudar.
 
-### 2. Cadastrar os e-mails da família
+### 2. Cadastrar os e-mails da família, cada um com o seu perfil
 
-Ainda no **SQL Editor**, rode (trocando pelos e-mails reais, em letras minúsculas):
+Ainda no **SQL Editor**, rode (trocando pelos e-mails reais, em letras minúsculas).
+O `member_id` é o perfil travado daquele login — é ele que impede alguém de usar
+o app como outra pessoa por engano:
 
 ```sql
-insert into public.family_allowlist (email) values
-  ('email-do-jodson@exemplo.com'),
-  ('email-da-sara@exemplo.com'),
-  ('email-da-bia@exemplo.com'),
-  ('email-do-jorge@exemplo.com')
-on conflict (email) do nothing;
+insert into public.family_allowlist (email, member_id) values
+  ('email-do-jodson@exemplo.com', 'jodson'),
+  ('email-da-sara@exemplo.com', 'sara'),
+  ('email-da-bia@exemplo.com', 'bia'),
+  ('email-do-jorge@exemplo.com', 'jorge')
+on conflict (email) do update set member_id = excluded.member_id;
 ```
 
 Não coloque os e-mails reais neste README nem no `schema.sql` do GitHub se não quiser
 deixá-los públicos no repositório — rode o comando direto no painel.
+
+#### Já tinha rodado o schema antigo (sem `member_id`)?
+
+Rode este SQL de atualização no **SQL Editor** — ele cria a coluna, a regra de valores,
+a RPC `my_family_member()` e já vincula o e-mail do Jodson ao perfil `jodson`
+(depois é só repetir o `insert` acima para Sara, Bia e Jorge):
+
+```sql
+alter table public.family_allowlist
+  add column if not exists member_id text;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'family_allowlist_member_id_check'
+      and conrelid = 'public.family_allowlist'::regclass
+  ) then
+    alter table public.family_allowlist
+      add constraint family_allowlist_member_id_check
+      check (member_id is null or member_id in ('jodson', 'sara', 'bia', 'jorge'));
+  end if;
+end;
+$$;
+
+create unique index if not exists family_allowlist_member_id_unique
+  on public.family_allowlist (member_id)
+  where member_id is not null;
+
+create or replace function public.my_family_member()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select member_id
+  from public.family_allowlist
+  where email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  limit 1;
+$$;
+
+revoke all on function public.my_family_member() from public, anon;
+grant execute on function public.my_family_member() to authenticated;
+
+insert into public.family_allowlist (email, member_id)
+values ('jodsonj@gmail.com', 'jodson')
+on conflict (email) do update set member_id = excluded.member_id;
+
+select email, member_id from public.family_allowlist order by email;
+```
+
+Rodar o `supabase/schema.sql` inteiro de novo também funciona: ele é idempotente e
+já inclui essa atualização (só o vínculo dos e-mails continua manual).
 
 > Importante: qualquer pessoa pode pedir um link mágico e criar conta, mas **só os
 > e-mails da allowlist conseguem ler ou alterar os dados da família**. Quem estiver
@@ -146,8 +209,11 @@ Sem isso, o link mágico do e-mail não volta para o aplicativo.
 1. Abrir o app publicado, ir em **Ajustes → Conta e sincronização**.
 2. Digitar o próprio e-mail (o mesmo cadastrado na allowlist) e tocar em
    **Enviar link de acesso**.
-3. Abrir o e-mail **no mesmo aparelho** e tocar no link. Pronto: a sessão fica salva
-   e os dados passam a sincronizar sozinhos.
+3. Abrir o e-mail **no mesmo aparelho** e tocar no link. Pronto: a sessão fica salva,
+   o topo passa a mostrar "Você está usando como …" com o perfil daquele e-mail
+   e os dados passam a sincronizar sozinhos. Se aparecer o aviso de perfil ainda
+   não vinculado, confira o `member_id` daquele e-mail na `family_allowlist`
+   (passo 2) e toque em **Sincronizar agora**.
 
 A primeira pessoa a entrar envia os dados que estavam no aparelho dela; as demais
 recebem os dados da família ao entrar. Se algo der errado (tabela não criada, e-mail
@@ -166,7 +232,7 @@ fora da lista, sem internet), o app avisa em português e continua funcionando e
 - Não crie policies abertas do tipo `using (true)` para `anon`/`authenticated`:
   isso deixaria os dados da família legíveis/editáveis por qualquer pessoa.
 - Ao publicar uma versão nova dos arquivos, aumente a versão do cache em `sw.js`
-  (`central-da-familia-v2` → `v3` etc.) para os celulares pegarem a atualização.
+  (`central-da-familia-v3` → `v4` etc.) para os celulares pegarem a atualização.
 
 ## Privacidade e limitações desta v1
 
@@ -176,7 +242,10 @@ fora da lista, sem internet), o app avisa em português e continua funcionando e
 - Sem login ou sem internet, cada aparelho usa a cópia local; ao reconectar e entrar,
   o estado remoto da família é o que vale (alterações locais feitas deslogado podem
   ser substituídas na primeira sincronização).
-- O perfil "quem está usando" continua sendo uma seleção local: o login identifica o
-  aparelho/pessoa para a sincronização, mas dentro do app ainda dá para trocar de perfil.
+- O perfil de quem está usando vem do login (`member_id` vinculado ao e-mail) e não
+  pode ser trocado dentro do app. Sem login ou sem vínculo, o app avisa e não oferece
+  troca manual — mas a navegação e a visualização continuam liberadas em modo local.
+  Ações intencionais para outra pessoa continuam existindo (ex.: criar tarefa com
+  responsável diferente); o que acabou foi agir *como* outra pessoa por engano.
 - Em **Ajustes** dá para apagar só os exemplos ou apagar tudo e recomeçar
   (com sincronização ativa, apaga para toda a família).

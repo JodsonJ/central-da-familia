@@ -4,9 +4,12 @@
   Central da Família — local + sincronização Supabase (v1)
 
   Camada de dados:
-  - Sem login, tudo fica no localStorage deste navegador.
-  - Com login (link mágico no e-mail), o mesmo estado é gravado na
-    tabela family_state do Supabase e compartilhado com a família.
+  - Sem login, tudo fica no localStorage deste navegador e não há
+    troca manual de perfil.
+  - Com login (link mágico no e-mail), o perfil é definido pelo
+    member_id vinculado ao e-mail na family_allowlist (RPC
+    my_family_member) e o mesmo estado é gravado na tabela
+    family_state do Supabase, compartilhado com a família.
     A cópia local continua existindo como cache/offline.
   - A configuração pública fica em supabase-config.js. Nunca coloque
     chave secreta (service_role/secret) nem senha do banco aqui:
@@ -151,6 +154,7 @@ function normalizeState(candidate) {
 }
 
 function saveAndRender(message) {
+  enforceLinkedProfile();
   store.save(state);
   render();
   sync.schedulePush();
@@ -163,6 +167,46 @@ function memberById(id) {
 
 function currentMember() {
   return memberById(state.currentMemberId);
+}
+
+/*
+  Identidade de quem está usando.
+
+  Não existe troca manual de perfil: com login, o Supabase informa o
+  member_id vinculado ao e-mail (RPC my_family_member) e esse perfil é
+  forçado neste aparelho. Sem login ou sem vínculo, o app só mostra um
+  aviso — ninguém escolhe o perfil de outra pessoa por engano.
+  currentMemberId continua sendo apenas uma preferência local salva no
+  aparelho; ele nunca sobe no estado compartilhado da família.
+*/
+const VALID_MEMBER_IDS = new Set(["jodson", "sara", "bia", "jorge"]);
+
+let identity = {
+  status: "local", // local | checking | linked | unlinked
+  memberId: null,
+  email: null
+};
+
+function linkedMember() {
+  if (identity.status !== "linked" || !VALID_MEMBER_IDS.has(identity.memberId)) return null;
+  return state.members.find((member) => member.id === identity.memberId) || null;
+}
+
+function enforceLinkedProfile() {
+  const member = linkedMember();
+  if (member) state.currentMemberId = member.id;
+  return member;
+}
+
+function setIdentity(nextIdentity) {
+  identity = {
+    status: nextIdentity.status || "local",
+    memberId: nextIdentity.memberId || null,
+    email: nextIdentity.email || null
+  };
+  enforceLinkedProfile();
+  store.save(state);
+  render();
 }
 
 function initials(name) {
@@ -247,32 +291,59 @@ function avatarHtml(member, small) {
 }
 
 function renderMembers() {
-  const container = document.getElementById("memberChips");
-  container.innerHTML = state.members.map((member) => `
-    <button class="member-chip" type="button" data-member="${escapeHtml(member.id)}"
-      aria-pressed="${member.id === state.currentMemberId}" title="${escapeHtml(member.role || "")}">
-      ${avatarHtml(member, true)}
-      <span>${escapeHtml(member.name)}</span>
-    </button>
-  `).join("");
+  enforceLinkedProfile();
+  const member = linkedMember();
+  const container = document.getElementById("currentIdentity");
+  const accountIdentity = document.getElementById("accountIdentity");
 
-  container.querySelectorAll("[data-member]").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.currentMemberId = button.dataset.member;
-      saveAndRender(`Agora você está usando como ${currentMember().name}.`);
-    });
-  });
+  if (member) {
+    container.innerHTML = `
+      <span class="member-chip member-chip--current" title="${escapeHtml(member.role || "")}">
+        ${avatarHtml(member, true)}
+        <span>Você está usando como ${escapeHtml(member.name)}</span>
+      </span>
+      <p class="identity-note">🔒 Perfil vinculado ao seu login — não dá para trocar para outra pessoa.</p>
+    `;
+    if (accountIdentity) {
+      accountIdentity.textContent = `Perfil vinculado a este e-mail: ${member.name}.`;
+    }
+  } else if (identity.status === "checking") {
+    container.innerHTML = `
+      <p class="identity-note">Confirmando seu perfil pelo login…</p>
+    `;
+    if (accountIdentity) accountIdentity.textContent = "Confirmando o perfil vinculado a este e-mail…";
+  } else if (identity.status === "unlinked") {
+    container.innerHTML = `
+      <p class="identity-note identity-note--warning">
+        ⚠️ Seu perfil ainda não foi vinculado ao seu e-mail. Rode a atualização do
+        <strong>supabase/schema.sql</strong> no Supabase e informe o <strong>member_id</strong>
+        deste e-mail na tabela <strong>family_allowlist</strong>. Por segurança, não há troca manual de perfil.
+      </p>
+    `;
+    if (accountIdentity) {
+      accountIdentity.textContent =
+        "Perfil ainda não vinculado a este e-mail: rode a atualização do schema.sql e informe o member_id na family_allowlist.";
+    }
+  } else {
+    container.innerHTML = `
+      <p class="identity-note">
+        Entre em <strong>Ajustes → Conta e sincronização</strong> para o app reconhecer quem é você.
+        O perfil vem do seu login e não pode ser trocado manualmente.
+      </p>
+    `;
+    if (accountIdentity) accountIdentity.textContent = "";
+  }
 
   const assignee = document.getElementById("taskAssignee");
   const previousAssignee = assignee.value;
-  assignee.innerHTML = state.members.map((member) =>
-    `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`
+  assignee.innerHTML = state.members.map((candidate) =>
+    `<option value="${escapeHtml(candidate.id)}">${escapeHtml(candidate.name)}</option>`
   ).join("");
-  assignee.value = state.members.some((member) => member.id === previousAssignee)
+  assignee.value = state.members.some((candidate) => candidate.id === previousAssignee)
     ? previousAssignee
     : state.currentMemberId;
 
-  document.getElementById("greeting").textContent = `Olá, ${currentMember().name}!`;
+  document.getElementById("greeting").textContent = member ? `Olá, ${member.name}!` : "Olá, família!";
   document.getElementById("noteAuthorName").textContent = currentMember().name;
   document.getElementById("pointsMemberName").textContent = currentMember().name;
 }
@@ -566,15 +637,26 @@ function renderChallenge() {
 
 function renderSettings() {
   const container = document.getElementById("memberNameFields");
+  const hint = document.getElementById("memberNamesHint");
+  const member = linkedMember();
+  if (hint) {
+    hint.textContent = member
+      ? "Você pode alterar apenas o seu nome. Os outros nomes só a própria pessoa altera, no login dela."
+      : "Entre com o seu e-mail e vincule o seu perfil para alterar o seu nome. Os nomes dos outros ficam bloqueados.";
+  }
   // Não recria os campos enquanto a pessoa está digitando neles.
   if (container.contains(document.activeElement)) return;
-  container.innerHTML = state.members.map((member) => `
+  container.innerHTML = state.members.map((candidate) => {
+    const isOwnName = Boolean(member && candidate.id === member.id);
+    return `
     <div class="field">
-      <label for="member-name-${escapeHtml(member.id)}">${escapeHtml(member.role || "Membro")}</label>
-      <input id="member-name-${escapeHtml(member.id)}" data-member-name="${escapeHtml(member.id)}"
-        type="text" maxlength="30" value="${escapeHtml(member.name)}" autocomplete="off" required>
+      <label for="member-name-${escapeHtml(candidate.id)}">${escapeHtml(candidate.role || "Membro")}${isOwnName ? " (você)" : ""}</label>
+      <input id="member-name-${escapeHtml(candidate.id)}" data-member-name="${escapeHtml(candidate.id)}"
+        type="text" maxlength="30" value="${escapeHtml(candidate.name)}" autocomplete="off" required
+        ${isOwnName ? "" : "disabled aria-disabled=\"true\" title=\"Só a própria pessoa altera este nome\" "}>
     </div>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function render() {
@@ -596,10 +678,11 @@ function render() {
   fica em uma linha da tabela family_state (id = 'familia'), protegida
   por login + RLS + lista de e-mails autorizados (supabase/schema.sql).
 
-  - Sem sessão: nada muda, o app funciona 100% local.
-  - Ao entrar: se já existe estado remoto, ele é adotado (mantendo o
-    perfil selecionado neste aparelho); se não existe, o estado local
-    atual vira o estado da família.
+  - Sem sessão: o app funciona 100% local, sem troca manual de perfil.
+  - Ao entrar: a RPC my_family_member informa o member_id vinculado
+    ao e-mail e esse perfil é forçado neste aparelho. Se já existe
+    estado remoto, ele é adotado sem sobrescrever esse perfil; se não
+    existe, o estado local atual vira o estado da família.
   - Alterações locais são enviadas com debounce; atualizações dos
     outros aparelhos chegam por realtime, com verificação periódica
     de reserva. Gravações próprias são reconhecidas e ignoradas
@@ -637,7 +720,7 @@ const sync = (() => {
     }
   }
 
-  // O perfil selecionado é preferência de cada aparelho, não da família.
+  // O perfil vinculado ao login fica só neste aparelho, não na família.
   function sharedJson(candidate) {
     const copy = Object.assign({}, candidate);
     delete copy.currentMemberId;
@@ -665,6 +748,18 @@ const sync = (() => {
 
   function setLocalStatus(text) {
     setStatus("local", text || "Modo local: os dados estão só neste aparelho.");
+  }
+
+  function setSyncedStatus(email) {
+    if (identity.status === "unlinked") {
+      setStatus(
+        "error",
+        "Dados sincronizados, mas seu perfil ainda não foi vinculado ao seu e-mail. " +
+        "Rode a atualização do schema.sql e informe o member_id na family_allowlist."
+      );
+      return;
+    }
+    setStatus("synced", `Sincronizado com a família (${email}).`);
   }
 
   function refreshAccountUi() {
@@ -728,6 +823,8 @@ const sync = (() => {
     if (state.members.some((member) => member.id === localMemberId)) {
       state.currentMemberId = localMemberId;
     }
+    // O login manda no perfil, mesmo que o estado remoto traga outro.
+    enforceLinkedProfile();
     lastSyncedJson = sharedJson(state);
     if (remoteUpdatedAt) lastRemoteUpdatedAt = remoteUpdatedAt;
     store.save(state);
@@ -769,7 +866,7 @@ const sync = (() => {
       if (error) throw error;
       lastSyncedJson = jsonToSend;
       if (data && data.updated_at) lastRemoteUpdatedAt = data.updated_at;
-      setStatus("synced", `Sincronizado com a família (${email}).`);
+      setSyncedStatus(email);
     } catch (error) {
       console.warn("Falha ao sincronizar.", error);
       setStatus("error", friendlyError(error));
@@ -791,6 +888,38 @@ const sync = (() => {
     pushTimer = window.setTimeout(pushNow, 800);
   }
 
+  async function resolveIdentity() {
+    if (!client || !session || !session.user) {
+      setIdentity({ status: "local" });
+      return;
+    }
+
+    const userId = session.user.id;
+    const email = session.user.email || null;
+    setIdentity({ status: "checking", email });
+
+    try {
+      const { data, error } = await client.rpc("my_family_member");
+      if (error) throw error;
+      // Se a pessoa saiu ou trocou de conta durante a consulta, ignora.
+      if (!session || !session.user || session.user.id !== userId) return;
+
+      const memberId = typeof data === "string" ? data : null;
+      if (memberId && VALID_MEMBER_IDS.has(memberId) &&
+          state.members.some((member) => member.id === memberId)) {
+        setIdentity({ status: "linked", memberId, email });
+      } else {
+        setIdentity({ status: "unlinked", email });
+      }
+    } catch (error) {
+      // Schema antigo (RPC ainda não criada), member_id não informado
+      // ou falha de rede: avisa sem liberar troca manual de perfil.
+      console.warn("Não foi possível confirmar o perfil vinculado ao login.", error);
+      if (!session || !session.user || session.user.id !== userId) return;
+      setIdentity({ status: "unlinked", email });
+    }
+  }
+
   async function initialSync() {
     if (!client || !session) return;
     const userId = session.user && session.user.id;
@@ -807,7 +936,7 @@ const sync = (() => {
         if (lastSyncedJson === null) initialSyncDoneFor = null;
       } else if (adoptRemote(remote.data, remote.updated_at)) {
         const email = session.user.email || "";
-        setStatus("synced", `Sincronizado com a família (${email}).`);
+        setSyncedStatus(email);
       } else {
         throw new Error("Estado remoto inválido.");
       }
@@ -894,19 +1023,23 @@ const sync = (() => {
     pendingRemote = null;
   }
 
-  function onSessionChanged(newSession) {
+  async function onSessionChanged(newSession) {
     const previousUserId = session && session.user ? session.user.id : null;
     session = newSession || null;
     const userId = session && session.user ? session.user.id : null;
     refreshAccountUi();
     if (!session) {
       stopSync();
+      setIdentity({ status: "local" });
       setLocalStatus();
       return;
     }
     if (userId !== previousUserId) {
       stopSync();
-      initialSync();
+      await resolveIdentity();
+      // A conta pode ter mudado enquanto o perfil era confirmado.
+      if (!session || !session.user || session.user.id !== userId) return;
+      await initialSync();
     }
   }
 
@@ -967,6 +1100,7 @@ const sync = (() => {
     if (syncNowButton) {
       syncNowButton.addEventListener("click", async () => {
         if (!client || !session) return;
+        if (identity.status !== "linked") await resolveIdentity();
         if (initialSyncDoneFor === null) {
           await initialSync();
           return;
@@ -980,7 +1114,7 @@ const sync = (() => {
           const remote = await fetchRemote();
           if (remote) handleRemoteRow(remote);
           const email = session.user.email || "";
-          setStatus("synced", `Sincronizado com a família (${email}).`);
+          setSyncedStatus(email);
         } catch (error) {
           console.warn("Falha ao sincronizar manualmente.", error);
           setStatus("error", friendlyError(error));
@@ -1177,12 +1311,19 @@ function bindEvents() {
 
   document.getElementById("settingsForm").addEventListener("submit", (event) => {
     event.preventDefault();
+    const member = linkedMember();
+    if (!member) {
+      showToast("Entre e vincule seu perfil para alterar o seu nome.");
+      render();
+      return;
+    }
     document.querySelectorAll("[data-member-name]").forEach((input) => {
-      const member = memberById(input.dataset.memberName);
+      // Mesmo se alguém mexer no HTML, só o próprio nome pode mudar.
+      if (input.dataset.memberName !== member.id) return;
       const name = input.value.trim();
-      if (member && name) member.name = name;
+      if (name) member.name = name;
     });
-    saveAndRender("Nomes salvos.");
+    saveAndRender("Seu nome foi salvo.");
   });
 
   document.getElementById("deleteExamples").addEventListener("click", deleteExamples);

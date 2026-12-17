@@ -7,7 +7,7 @@
   com login, sincronizam com o Supabase quando há internet.
   Ao publicar uma versão nova, aumente o número da versão abaixo.
 */
-const CACHE_NAME = "central-da-familia-v2";
+const CACHE_NAME = "central-da-familia-v3";
 const APP_FILES = [
   "./",
   "./index.html",
